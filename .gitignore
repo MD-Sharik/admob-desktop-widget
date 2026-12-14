@@ -1,0 +1,4 @@
+/target
+.env
+client_secret*.json
+token.bin

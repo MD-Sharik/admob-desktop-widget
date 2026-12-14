@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AdMob Desktop Widget</title>
+  <meta name="description" content="A tiny Windows desktop widget that shows your AdMob estimated earnings.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <nav>
+    <a href="./">Home</a>
+    <a href="privacy.html">Privacy Policy</a>
+    <a href="terms.html">Terms of Service</a>
+    <a href="https://github.com/MD-Sharik/admob-desktop-widget">Source on GitHub</a>
+  </nav>
+
+  <h1>AdMob Desktop Widget</h1>
+  <p>A tiny native Windows widget, written in Rust, that shows your AdMob estimated earnings on
+     the desktop: today, yesterday, this month and last month.</p>
+  <img src="widget.png" width="540" height="132"
+       alt="The widget before sign-in: a dark panel with four empty earnings columns">
+
+  <h2>What it does with your Google account</h2>
+  <p>You sign in with Google, and the widget asks for one permission, read access to AdMob reports
+     (<code>admob.report</code>). It uses that only to fetch your earnings and show them to you.
+     Your data goes straight between your computer and Google. See the
+     <a href="privacy.html">Privacy Policy</a>.</p>
+
+  <h2>Get it</h2>
+  <p>Build it from source and create your own Google OAuth client by following the
+     <a href="https://github.com/MD-Sharik/admob-desktop-widget#readme">setup steps</a>.</p>
+
+  <p class="muted">This project is not affiliated with or endorsed by Google. AdMob is a trademark of Google LLC.</p>
+</main>
+</body>
+</html>
