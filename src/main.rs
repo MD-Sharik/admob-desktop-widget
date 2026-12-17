@@ -3,11 +3,19 @@
 #![windows_subsystem = "windows"]
 
 #[cfg(windows)]
-mod admob;
+mod unity;
+#[cfg(windows)]
+mod desktop;
+#[cfg(windows)]
+mod render;
 
 #[cfg(windows)]
 mod app {
-    use crate::admob::{self, wide, Earnings, Error};
+    use crate::{
+        unity::{self, wide, Earnings, Error},
+        desktop,
+        render::Canvas,
+    };
     use std::{
         mem::{size_of, zeroed},
         ptr::{null, null_mut},
@@ -15,14 +23,14 @@ mod app {
             atomic::{AtomicBool, AtomicI32, Ordering},
             Mutex,
         },
+        time::Instant,
     };
     use windows_sys::Win32::{
         Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        Graphics::Gdi::*,
+        Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_EXCLUDED_FROM_PEEK},
         System::{
             LibraryLoader::GetModuleHandleW,
             Registry::{RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ},
-            SystemInformation::GetLocalTime,
             Threading::CreateMutexW,
         },
         UI::{
@@ -33,24 +41,25 @@ mod app {
     };
 
     // Layout is in 96-DPI units; `px` scales it to the real screen.
-    const WIDTH: i32 = 540;
-    const HEIGHT: i32 = 132;
-    const MARGIN: i32 = 24;
+    const WIDTH: i32 = 184;
+    const HEIGHT: i32 = 38;
     const REFRESH_TIMER: usize = 1;
+    const DESKTOP_TIMER: usize = 2;
+    const DESKTOP_CHECK_MS: u32 = 200;
     const REFRESH_MS: u32 = 15 * 60 * 1000;
     const RETRY_MS: u32 = 60 * 1000;
     const WM_UPDATED: u32 = WM_APP + 1;
 
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    const RUN_VALUE: &str = "AdMobEarningsWidget";
+    const RUN_VALUE: &str = "UnityAdsEarningsWidget";
 
     const CMD_REFRESH: usize = 1;
-    const CMD_SIGN_IN: usize = 2;
-    const CMD_SIGN_OUT: usize = 3;
+    const CMD_SETTINGS: usize = 2;
     const CMD_OPEN: usize = 4;
     const CMD_STARTUP: usize = 5;
     const CMD_ERROR: usize = 6;
     const CMD_EXIT: usize = 7;
+    const CMD_HIDE: usize = 8;
 
     #[derive(Clone, Copy, PartialEq)]
     enum Tone {
@@ -61,64 +70,84 @@ mod app {
 
     struct View {
         earnings: Option<Earnings>,
+        /// Empty means "show how long ago the figures were updated".
         status: String,
+        updated: Option<Instant>,
         tone: Tone,
-        needs_sign_in: bool,
+        needs_setup: bool,
         error: Option<String>,
     }
 
     static VIEW: Mutex<View> = Mutex::new(View {
         earnings: None,
         status: String::new(),
+        updated: None,
         tone: Tone::Idle,
-        needs_sign_in: false,
+        needs_setup: false,
         error: None,
     });
     static BUSY: AtomicBool = AtomicBool::new(false);
+    static HIDDEN: AtomicBool = AtomicBool::new(false);
     static DPI: AtomicI32 = AtomicI32::new(96);
+    fn age_minutes(view: &View) -> u64 {
+        view.updated.map_or(0, |at| at.elapsed().as_secs() / 60)
+    }
+
+    fn age_text(minutes: u64) -> String {
+        match minutes {
+            0 => "Updated just now".into(),
+            1..=59 => format!("Updated {minutes} min ago"),
+            _ => format!("Updated {} h ago", minutes / 60),
+        }
+    }
 
     fn px(value: i32) -> i32 {
         value * DPI.load(Ordering::Relaxed) / 96
     }
 
-    fn rgb(r: u8, g: u8, b: u8) -> u32 {
-        (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+    /// Presence of this file next to the exe means "numbers are hidden".
+    fn hidden_flag() -> Option<std::path::PathBuf> {
+        Some(std::env::current_exe().ok()?.parent()?.join("hide_numbers"))
     }
 
-    /// Fetches (optionally signing in first) on a background thread so the window never freezes.
-    fn refresh(hwnd: HWND, sign_in: bool) {
+    fn toggle_hidden(hwnd: HWND) {
+        let hide = !HIDDEN.load(Ordering::SeqCst);
+        HIDDEN.store(hide, Ordering::SeqCst);
+        if let Some(path) = hidden_flag() {
+            let _ = if hide { std::fs::write(path, b"") } else { std::fs::remove_file(path) };
+        }
+        render(hwnd);
+    }
+
+    /// Fetches on a background thread so the window never freezes.
+    fn refresh(hwnd: HWND) {
         if BUSY.swap(true, Ordering::SeqCst) {
             return;
         }
         {
             let mut view = VIEW.lock().unwrap();
-            view.status = if sign_in { "Finish sign-in in your browser" } else { "Updating..." }.into();
+            view.status = "Updating...".into();
             view.tone = Tone::Idle;
         }
-        unsafe { InvalidateRect(hwnd, null(), 0) };
+        render(hwnd);
 
         let target = hwnd as usize;
         std::thread::spawn(move || {
-            let result = if sign_in { admob::sign_in() } else { Ok(()) }.and_then(|_| admob::fetch());
+            let result = unity::fetch();
             let mut view = VIEW.lock().unwrap();
-            view.needs_sign_in = false;
+            view.needs_setup = false;
             view.error = None;
             match result {
                 Ok(earnings) => {
-                    let mut now = unsafe { zeroed() };
-                    unsafe { GetLocalTime(&mut now) };
                     view.earnings = Some(earnings);
-                    view.status = format!("Updated {:02}:{:02}", now.wHour, now.wMinute);
+                    view.updated = Some(Instant::now());
+                    view.status.clear();
                     view.tone = Tone::Good;
                 }
-                Err(Error::NoClientFile) => {
-                    view.status = "Setup needed: see README".into();
-                    view.tone = Tone::Warn;
-                }
-                Err(Error::SignedOut) => {
+                Err(Error::NoConfig) => {
                     view.earnings = None;
-                    view.needs_sign_in = true;
-                    view.status = "Click to sign in".into();
+                    view.needs_setup = true;
+                    view.status = "Click to add your Unity key".into();
                     view.tone = Tone::Warn;
                 }
                 Err(Error::Other(message)) => {
@@ -133,68 +162,58 @@ mod app {
         });
     }
 
-    unsafe fn draw_text(hdc: HDC, text: &str, x: i32, y: i32, width: i32, size: i32, bold: bool, color: u32) {
-        let weight = if bold { FW_BOLD } else { FW_NORMAL } as i32;
-        let font = CreateFontW(
-            -px(size), 0, 0, 0, weight, 0, 0, 0,
-            DEFAULT_CHARSET as u32, 0, 0, CLEARTYPE_QUALITY as u32, 0, wide("Segoe UI").as_ptr(),
-        );
-        let old = SelectObject(hdc, font);
-        SetBkMode(hdc, TRANSPARENT as i32);
-        SetTextColor(hdc, color);
-        let text = wide(text);
-        let mut rect = RECT { left: px(x), top: px(y), right: px(x + width), bottom: px(y + size + 8) };
-        DrawTextW(hdc, text.as_ptr(), -1, &mut rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-        SelectObject(hdc, old);
-        DeleteObject(font);
+    /// Opens the settings file in Notepad, creating it with placeholders first if it is missing.
+    fn open_settings() {
+        let Ok(path) = unity::config_path() else { return };
+        if !path.exists() {
+            let _ = std::fs::write(&path, unity::CONFIG_TEMPLATE);
+        }
+        let file = wide(&format!("\"{}\"", path.display()));
+        unsafe {
+            ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("notepad.exe").as_ptr(), file.as_ptr(), null(), SW_SHOWNORMAL);
+        }
     }
 
-    unsafe fn paint(hwnd: HWND) {
-        let mut ps: PAINTSTRUCT = zeroed();
-        let hdc = BeginPaint(hwnd, &mut ps);
-        let bg = CreateSolidBrush(rgb(31, 36, 44));
-        let panel = RECT { left: 0, top: 0, right: px(WIDTH), bottom: px(HEIGHT) };
-        FillRect(hdc, &panel, bg);
-        DeleteObject(bg);
+    /// Redraws the whole widget. Call on the UI thread, without holding the VIEW lock.
+    fn render(hwnd: HWND) {
+        const WHITE: (u8, u8, u8) = (255, 255, 255);
+        const MUTED: (u8, u8, u8) = (150, 160, 175);
+        const TEXT: &str = "Segoe UI";
+        const BOLD: &str = "Segoe UI Semibold";
 
-        let pen = CreatePen(PS_SOLID, 1, rgb(65, 72, 82));
-        let old_pen = SelectObject(hdc, pen);
-        let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-        RoundRect(hdc, 0, 0, px(WIDTH), px(HEIGHT), px(22), px(22));
-        SelectObject(hdc, old_brush);
-        SelectObject(hdc, old_pen);
-        DeleteObject(pen);
+        let mut canvas = Canvas::new(WIDTH, HEIGHT, DPI.load(Ordering::Relaxed));
+        // One flat colour; lower the number for a more see-through block.
+        canvas.fill(0, 0, WIDTH, HEIGHT, (22, 25, 31), 225);
 
+        let hidden = HIDDEN.load(Ordering::SeqCst);
         let view = VIEW.lock().unwrap();
-        draw_text(hdc, "AdMob Earnings", 22, 13, 200, 17, true, rgb(246, 247, 249));
+
+        // A small square in the top-right corner: green when fresh, amber on a problem.
         let dot = match view.tone {
-            Tone::Good => rgb(66, 196, 122),
-            Tone::Warn => rgb(240, 180, 60),
-            Tone::Idle => rgb(130, 140, 152),
+            Tone::Good => (52, 211, 120),
+            Tone::Warn => (251, 191, 36),
+            Tone::Idle => (110, 118, 130),
         };
-        draw_text(hdc, "●", 275, 16, 14, 10, false, dot);
-        draw_text(hdc, &view.status, 291, 15, 200, 12, false, rgb(190, 198, 208));
-        draw_text(hdc, "↻", 500, 9, 28, 23, false, rgb(225, 230, 237));
+        canvas.fill(WIDTH - 9, 5, 4, 4, dot, 255);
 
-        let labels = ["Today so far", "Yesterday", "This month so far", "Last month"];
         let values = match &view.earnings {
-            Some(e) => [&e.today, &e.yesterday, &e.this_month, &e.last_month].map(String::as_str),
-            None => ["—"; 4],
+            Some(_) if hidden => ["\u{2022}\u{2022}\u{2022}\u{2022}"; 2],
+            Some(e) => [e.today.as_str(), e.this_month.as_str()],
+            None => ["\u{2014}"; 2],
         };
-        for (i, x) in [22, 153, 284, 415].into_iter().enumerate() {
-            draw_text(hdc, labels[i], x, 57, 115, 12, false, rgb(174, 183, 194));
-            draw_text(hdc, values[i], x, 81, 115, 20, true, rgb(250, 251, 253));
+        for (i, label) in ["Today", "This month"].into_iter().enumerate() {
+            let x = 10 + i as i32 * 86;
+            // Long amounts (US$1,234.56) step down in size instead of being cut off.
+            let size = match values[i].chars().count() {
+                0..=8 => 15,
+                9..=10 => 13,
+                _ => 11,
+            };
+            canvas.text(label, x, 11, 80, 10, 400, TEXT, MUTED);
+            canvas.text(values[i], x, 26, 80, size, 600, BOLD, WHITE);
         }
-
-        let sep_pen = CreatePen(PS_SOLID, 1, rgb(74, 82, 93));
-        let old = SelectObject(hdc, sep_pen);
-        for x in [140, 271, 402] {
-            MoveToEx(hdc, px(x), px(57), null_mut());
-            LineTo(hdc, px(x), px(111));
-        }
-        SelectObject(hdc, old);
-        DeleteObject(sep_pen);
-        EndPaint(hwnd, &ps);
+        drop(view);
+        canvas.present(hwnd);
     }
 
     fn starts_with_windows() -> bool {
@@ -231,21 +250,21 @@ mod app {
     }
 
     unsafe fn show_menu(hwnd: HWND) {
-        let (signed_in, has_error) = {
+        let (has_error, status) = {
             let view = VIEW.lock().unwrap();
-            (view.earnings.is_some(), view.error.is_some())
+            let status = if view.status.is_empty() { age_text(age_minutes(&view)) } else { view.status.clone() };
+            (view.error.is_some(), status)
         };
         let menu = CreatePopupMenu();
         let add = |id: usize, label: &str, flags| {
             AppendMenuW(menu, MF_STRING | flags, id, wide(label).as_ptr());
         };
+        add(0, &status, MF_GRAYED);
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
         add(CMD_REFRESH, "Refresh now", 0);
-        if signed_in {
-            add(CMD_SIGN_OUT, "Sign out", 0);
-        } else {
-            add(CMD_SIGN_IN, "Sign in with Google", 0);
-        }
-        add(CMD_OPEN, "Open AdMob in browser", 0);
+        add(CMD_HIDE, "Hide numbers", if HIDDEN.load(Ordering::SeqCst) { MF_CHECKED } else { 0 });
+        add(CMD_OPEN, "Open Unity dashboard in browser", 0);
+        add(CMD_SETTINGS, "Open settings file", 0);
         if has_error {
             add(CMD_ERROR, "Show last error", 0);
         }
@@ -260,20 +279,17 @@ mod app {
         DestroyMenu(menu);
 
         match choice as usize {
-            CMD_REFRESH => refresh(hwnd, false),
-            CMD_SIGN_IN => refresh(hwnd, true),
-            CMD_SIGN_OUT => {
-                admob::sign_out();
-                refresh(hwnd, false);
-            }
+            CMD_REFRESH => refresh(hwnd),
+            CMD_SETTINGS => open_settings(),
             CMD_OPEN => {
-                let url = wide("https://apps.admob.com/");
+                let url = wide("https://cloud.unity.com/monetization");
                 ShellExecuteW(null_mut(), wide("open").as_ptr(), url.as_ptr(), null(), null(), SW_SHOWNORMAL);
             }
             CMD_STARTUP => toggle_startup(),
+            CMD_HIDE => toggle_hidden(hwnd),
             CMD_ERROR => {
                 let message = VIEW.lock().unwrap().error.clone().unwrap_or_default();
-                MessageBoxW(hwnd, wide(&message).as_ptr(), wide("AdMob Earnings").as_ptr(), MB_OK | MB_ICONWARNING);
+                MessageBoxW(hwnd, wide(&message).as_ptr(), wide("Unity Ads Earnings").as_ptr(), MB_OK | MB_ICONWARNING);
             }
             CMD_EXIT => {
                 DestroyWindow(hwnd);
@@ -284,12 +300,8 @@ mod app {
 
     unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
-            WM_PAINT => {
-                paint(hwnd);
-                0
-            }
             // Stay behind normal windows: this is part of the desktop, not an app.
-            WM_WINDOWPOSCHANGING => {
+            WM_WINDOWPOSCHANGING if !desktop::raised() => {
                 let position = &mut *(lparam as *mut WINDOWPOS);
                 position.hwndInsertAfter = HWND_BOTTOM;
                 position.flags &= !SWP_NOZORDER;
@@ -298,10 +310,12 @@ mod app {
             WM_LBUTTONUP => {
                 let x = (lparam as u32 & 0xFFFF) as i16 as i32;
                 let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as i32;
-                if VIEW.lock().unwrap().needs_sign_in {
-                    refresh(hwnd, true);
-                } else if x > px(WIDTH - 65) && y < px(52) {
-                    refresh(hwnd, false);
+                if VIEW.lock().unwrap().needs_setup {
+                    open_settings();
+                } else if x >= px(WIDTH - 20) && y < px(18) {
+                    refresh(hwnd);
+                } else {
+                    toggle_hidden(hwnd);
                 }
                 0
             }
@@ -309,15 +323,19 @@ mod app {
                 show_menu(hwnd);
                 0
             }
+            WM_TIMER if wparam == DESKTOP_TIMER => {
+                desktop::keep_visible(hwnd);
+                0
+            }
             WM_TIMER if wparam == REFRESH_TIMER => {
-                refresh(hwnd, false);
+                refresh(hwnd);
                 0
             }
             WM_UPDATED => {
                 // Retry sooner after a failure (e.g. the network is not up yet right after login).
                 let failed = VIEW.lock().unwrap().error.is_some();
                 SetTimer(hwnd, REFRESH_TIMER, if failed { RETRY_MS } else { REFRESH_MS }, None);
-                InvalidateRect(hwnd, null(), 0);
+                render(hwnd);
                 0
             }
             WM_DESTROY => {
@@ -331,7 +349,7 @@ mod app {
     pub fn run() {
         unsafe {
             // Only one copy, even if it is started by hand while already running.
-            CreateMutexW(null(), 0, wide("AdMobEarningsWidget.single").as_ptr());
+            CreateMutexW(null(), 0, wide("UnityAdsEarningsWidget.single").as_ptr());
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 return;
             }
@@ -340,7 +358,7 @@ mod app {
             DPI.store(GetDpiForSystem() as i32, Ordering::Relaxed);
 
             let instance = GetModuleHandleW(null());
-            let class_name = wide("AdMobEarningsWidget");
+            let class_name = wide("UnityAdsEarningsWidget");
             let mut wc: WNDCLASSW = zeroed();
             wc.style = CS_HREDRAW | CS_VREDRAW;
             wc.lpfnWndProc = Some(window_proc);
@@ -354,12 +372,12 @@ mod app {
             // Owned by the desktop, so "Show desktop" (Win+D) does not hide it.
             let desktop = FindWindowW(wide("Progman").as_ptr(), null());
             let hwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
                 class_name.as_ptr(),
-                wide("AdMob Earnings").as_ptr(),
+                wide("Unity Ads Earnings").as_ptr(),
                 WS_POPUP,
-                work.right - px(WIDTH) - px(MARGIN),
-                work.top + px(MARGIN),
+                work.right - px(WIDTH),
+                work.top,
                 px(WIDTH),
                 px(HEIGHT),
                 desktop,
@@ -370,10 +388,14 @@ mod app {
             if hwnd.is_null() {
                 return;
             }
-            // Rounded corners that also work on Windows 10. The window owns the region afterwards.
-            SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, px(WIDTH) + 1, px(HEIGHT) + 1, px(22), px(22)), 0);
+            // Hovering the taskbar corner ("peek") should not fade the widget out either.
+            let exclude: i32 = 1;
+            DwmSetWindowAttribute(hwnd, DWMWA_EXCLUDED_FROM_PEEK as u32, (&exclude as *const i32).cast(), 4);
+            HIDDEN.store(hidden_flag().is_some_and(|path| path.exists()), Ordering::SeqCst);
+            render(hwnd);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            refresh(hwnd, false);
+            refresh(hwnd);
+            SetTimer(hwnd, DESKTOP_TIMER, DESKTOP_CHECK_MS, None);
 
             let mut msg: MSG = zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -384,12 +406,26 @@ mod app {
     }
 }
 
+/// `unity-ads-widget.exe --check` prints one fetch result instead of opening the widget.
+#[cfg(windows)]
+fn check() {
+    match unity::fetch() {
+        Ok(e) => println!("OK  today so far: {}   this month so far: {}", e.today, e.this_month),
+        Err(unity::Error::NoConfig) => println!("Not set up: put your Organization ID and API key in {}", unity::CONFIG_FILE),
+        Err(unity::Error::Other(message)) => println!("FAILED  {message}"),
+    }
+}
+
 #[cfg(windows)]
 fn main() {
-    app::run();
+    if std::env::args().any(|arg| arg == "--check") {
+        check();
+    } else {
+        app::run();
+    }
 }
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("AdMob Desktop Widget is a Windows-only application. Build it on Windows with: cargo build --release");
+    eprintln!("Unity Ads Widget is a Windows-only application. Build it on Windows with: cargo build --release");
 }

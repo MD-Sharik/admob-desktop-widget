@@ -1,8 +1,8 @@
 [package]
-name = "admob-desktop-widget"
+name = "unity-ads-widget"
 version = "0.1.0"
 edition = "2021"
-description = "A tiny native Windows AdMob earnings widget"
+description = "A tiny native Windows desktop widget for Unity Ads earnings"
 
 [dependencies]
 
@@ -10,11 +10,10 @@ description = "A tiny native Windows AdMob earnings widget"
 serde_json = "1"
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
-  "Win32_Globalization",
+  "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Networking_WinHttp",
   "Win32_Security",
-  "Win32_Security_Cryptography",
   "Win32_System_LibraryLoader",
   "Win32_System_Registry",
   "Win32_System_SystemInformation",

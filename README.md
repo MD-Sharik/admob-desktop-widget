@@ -1,7 +1,7 @@
-# AdMob Desktop Widget (Windows / Rust)
+# Unity Ads Desktop Widget (Windows / Rust)
 
-A tiny native Win32 widget that sits on the desktop and shows AdMob estimated earnings:
-today, yesterday, this month and last month. No Electron, browser or webview.
+A tiny native Win32 widget that sits on the desktop and shows your Unity Ads revenue:
+today so far and this month so far. No Electron, browser or webview.
 
 [Website](https://md-sharik.github.io/admob-desktop-widget/) ·
 [Privacy Policy](https://md-sharik.github.io/admob-desktop-widget/privacy.html) ·
@@ -13,35 +13,48 @@ today, yesterday, this month and last month. No Electron, browser or webview.
 cargo build --release
 ```
 
-The exe is `target\release\admob-desktop-widget.exe`.
+The exe is `target\release\unity-ads-widget.exe`. Copy it to a permanent folder, because `cargo clean`
+empties `target`.
 
-## One-time Google setup
+## One-time setup
 
-The AdMob API only answers to a signed-in Google account, so you need your own (free) OAuth client.
+The widget reads your numbers from the Unity Monetization Stats API with an API key.
 
-1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or pick a project.
-2. **APIs & Services > Library**: enable **AdMob API**.
-3. **Google Auth Platform**: set up the consent screen (audience **External**), then under
-   **Audience** press **Publish app**. If you leave it in *Testing*, Google signs you out every 7 days.
-4. **Google Auth Platform > Clients**: create a client of type **Desktop app** and download its JSON.
-5. Put that `client_secret_....json` file in the same folder as the exe (keep its name).
-6. Start the widget, right-click it and choose **Sign in with Google**. Use the Google account that
-   owns your AdMob. On the "Google hasn't verified this app" page, choose **Advanced** and continue.
+1. Open [cloud.unity.com/monetization](https://cloud.unity.com/monetization) and sign in.
+2. Go to **Monetization > Settings > API management**.
+3. Copy your **Organization core ID**, and the key under **Monetization Stats API Access**
+   (press **Create Api Key** if there is none).
+4. Start the widget and click it (or right-click > **Open settings file**). Notepad opens
+   `unity_config.json`. Paste the two values, keeping the quotes, and save:
 
-Tip: copy the exe and the JSON to a permanent folder (e.g. `C:\Users\<you>\AdMobWidget`) before
-signing in, because `cargo clean` empties `target`.
+   ```json
+   {
+     "organization_id": "your-organization-core-id",
+     "api_key": "your-api-key"
+   }
+   ```
+
+5. Click the refresh button on the widget.
 
 ## Using it
 
-- `↻` refreshes now; it also refreshes every 15 minutes (every minute after a failure).
-- Right-click: refresh, sign in/out, open AdMob, show last error, **Start with Windows**, exit.
-- It stays behind other windows, in the top-right corner of the main screen.
+- Refreshes every 15 minutes (every minute after a failure); the refresh button does it now.
+- The eye button hides or shows the numbers; the choice is remembered.
+- Right-click: refresh, hide numbers, open the Unity dashboard, open the settings file, show last
+  error, **Start with Windows**, exit.
+- A see-through panel in the top-right corner of the main screen. It stays behind other windows and
+  remains visible on **Show desktop** (Win+D or the taskbar corner).
 
-"Today" follows your AdMob account's reporting time zone, so it matches the AdMob dashboard.
-Earnings are estimates, as they are on the dashboard.
+Notes:
+
+- Unity splits its days at **00:00 UTC**, so "today so far" is the UTC day, which can differ from your
+  local day.
+- Amounts are shown as US$, the currency Unity reports revenue in.
+- Unity's page for this API does not show an example answer, so the reader accepts JSON or CSV with a
+  `timestamp`/`date` column and `revenue_sum`. If the widget says **Failed**, right-click > **Show last
+  error** says what Unity sent back.
 
 ## Privacy
 
-It requests only the `admob.report` scope and talks only to Google. The refresh token is saved as
-`token.bin` next to the exe, encrypted with Windows DPAPI for your user account. Do not share
-`client_secret_*.json` or `token.bin`.
+It talks only to Unity. Your API key is stored as plain text in `unity_config.json` next to the exe;
+anyone who can read that file can read your Unity revenue stats, so do not share it or commit it.

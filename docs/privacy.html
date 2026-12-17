@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Privacy Policy - AdMob Desktop Widget</title>
+  <title>Privacy Policy - Unity Ads Desktop Widget</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -15,42 +15,37 @@
   </nav>
 
   <h1>Privacy Policy</h1>
-  <p class="muted">Last updated: 14 December 2026</p>
-  <p>AdMob Desktop Widget is an open-source program that runs on your own Windows computer.
+  <p class="muted">Last updated: 17 December 2026</p>
+  <p>Unity Ads Desktop Widget is an open-source program that runs on your own Windows computer.
      Its developer operates no server for it and receives none of your data.</p>
 
   <h2>What it accesses</h2>
-  <p>With your permission it uses the Google scope
-     <code>https://www.googleapis.com/auth/admob.report</code> to read your AdMob publisher account
-     details (account ID, currency and reporting time zone) and your daily estimated earnings.</p>
+  <p>With the API key and Organization ID that you provide, it reads your revenue totals from the
+     Unity Monetization Stats API.</p>
 
   <h2>How it is used</h2>
-  <p>Only to show your earnings totals in the widget. The data is not sold, shared, used for
-     advertising, used to train AI models, or read by anyone but you.</p>
+  <p>Only to show your revenue figures in the widget. The data is not sold, shared, used for
+     advertising or read by anyone but you.</p>
 
   <h2>What is stored</h2>
   <ul>
-    <li>A Google refresh token, saved as <code>token.bin</code> next to the program and encrypted with
-        Windows DPAPI for your Windows user account.</li>
-    <li>The OAuth client file that you put next to the program yourself.</li>
+    <li>A settings file, <code>unity_config.json</code>, next to the program. It holds your Organization
+        ID and API key as plain text, which you put there yourself.</li>
+    <li>A marker file, <code>hide_numbers</code>, if you choose to hide the numbers.</li>
     <li>If you turn on "Start with Windows", one entry in your Windows registry.</li>
   </ul>
-  <p>Earnings figures are kept in memory only and are gone when the program closes.</p>
+  <p>Revenue figures are kept in memory only and are gone when the program closes.</p>
 
   <h2>Where data goes</h2>
-  <p>The program connects only to Google (sign-in, token and AdMob API endpoints) over HTTPS. It has
-     no analytics or tracking. This website is hosted on GitHub Pages, and GitHub may log visits as
-     described in its own privacy statement.</p>
+  <p>The program connects only to Unity (<code>monetization.api.unity.com</code>) over HTTPS, and, if
+     Unity redirects it to a download address for the data file, to that address. It has no analytics
+     or tracking. This website is hosted on GitHub Pages, and GitHub may log visits as described in
+     its own privacy statement.</p>
 
   <h2>Removing your data</h2>
-  <p>Choose <strong>Sign out</strong> in the widget, or delete <code>token.bin</code>. To withdraw access
-     at Google as well, remove the app under
-     <a href="https://myaccount.google.com/permissions">third-party access</a> in your Google Account.</p>
-
-  <h2>Google API data</h2>
-  <p>The program's use of information received from Google APIs adheres to the
-     <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services
-     User Data Policy</a>, including the Limited Use requirements.</p>
+  <p>Delete <code>unity_config.json</code> to remove your key from the computer. To make the key
+     unusable everywhere, delete it under Monetization &gt; Settings &gt; API management in your
+     Unity dashboard.</p>
 
   <h2>Contact</h2>
   <p>Open an issue at

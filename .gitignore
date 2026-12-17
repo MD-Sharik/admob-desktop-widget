@@ -1,4 +1,6 @@
 /target
 .env
+unity_config.json
 client_secret*.json
 token.bin
+hide_numbers
