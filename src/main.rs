@@ -177,13 +177,14 @@ mod app {
     /// Redraws the whole widget. Call on the UI thread, without holding the VIEW lock.
     fn render(hwnd: HWND) {
         const WHITE: (u8, u8, u8) = (255, 255, 255);
-        const MUTED: (u8, u8, u8) = (150, 160, 175);
+        const MUTED: (u8, u8, u8) = (200, 208, 220);
+        const SHADOW: (u8, u8, u8) = (0, 0, 0);
         const TEXT: &str = "Segoe UI";
         const BOLD: &str = "Segoe UI Semibold";
 
         let mut canvas = Canvas::new(WIDTH, HEIGHT, DPI.load(Ordering::Relaxed));
-        // One flat colour; lower the number for a more see-through block.
-        canvas.fill(0, 0, WIDTH, HEIGHT, (22, 25, 31), 225);
+        // A very faint tint (the last number, 0-255); the text stays solid.
+        canvas.fill(0, 0, WIDTH, HEIGHT, (0, 0, 0), 40);
 
         let hidden = HIDDEN.load(Ordering::SeqCst);
         let view = VIEW.lock().unwrap();
@@ -209,7 +210,10 @@ mod app {
                 9..=10 => 13,
                 _ => 11,
             };
+            // A one-pixel dark copy underneath keeps the text readable on any wallpaper.
+            canvas.text(label, x + 1, 12, 80, 10, 400, TEXT, SHADOW);
             canvas.text(label, x, 11, 80, 10, 400, TEXT, MUTED);
+            canvas.text(values[i], x + 1, 27, 80, size, 600, BOLD, SHADOW);
             canvas.text(values[i], x, 26, 80, size, 600, BOLD, WHITE);
         }
         drop(view);

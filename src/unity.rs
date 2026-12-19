@@ -17,6 +17,9 @@ pub const CONFIG_FILE: &str = "unity_config.json";
 pub const CONFIG_TEMPLATE: &str = "{\n  \"organization_id\": \"PASTE_ORGANIZATION_CORE_ID_HERE\",\n  \"api_key\": \"PASTE_MONETIZATION_STATS_API_KEY_HERE\"\n}\n";
 
 const HOST: &str = "monetization.api.unity.com";
+/// Daily European Central Bank reference rates; no key needed.
+const RATE_HOST: &str = "api.frankfurter.dev";
+const RATE_PATH: &str = "/v1/latest?base=USD&symbols=INR";
 /// Names Unity might use for the day column; the API documentation does not show a response.
 const DATE_KEYS: [&str; 5] = ["timestamp", "date", "day", "time", "start_time"];
 
@@ -49,6 +52,8 @@ pub fn config_path() -> Result<PathBuf, Error> {
 struct Config {
     organization_id: String,
     api_key: String,
+    /// Optional fixed rupees-per-dollar from the settings file; otherwise the live rate is used.
+    usd_to_inr: Option<f64>,
 }
 
 fn config() -> Result<Config, Error> {
@@ -66,7 +71,14 @@ fn config() -> Result<Config, Error> {
     if api_key.contains(['\r', '\n']) {
         return Err(Error::Other(format!("api_key in {CONFIG_FILE} must be on one line")));
     }
-    Ok(Config { organization_id, api_key })
+    let usd_to_inr = match &value["usd_to_inr"] {
+        Value::Null => None,
+        other => match number_of(other) {
+            rate if rate > 0.0 => Some(rate),
+            _ => return Err(Error::Other(format!("usd_to_inr in {CONFIG_FILE} must be a number above 0, or left out"))),
+        },
+    };
+    Ok(Config { organization_id, api_key, usd_to_inr })
 }
 
 // ---------------------------------------------------------------- HTTPS
@@ -220,6 +232,33 @@ fn api_message(body: &str) -> String {
     value["errors"][0]["msg"].as_str().unwrap_or("").to_owned()
 }
 
+/// Rupees per US dollar from the live rate, remembered so a failed lookup can reuse the last one.
+fn live_rate() -> Result<f64, Error> {
+    static LAST: std::sync::Mutex<Option<f64>> = std::sync::Mutex::new(None);
+    let fetched = get(RATE_HOST, RATE_PATH, "Accept: application/json").and_then(|response| match response.status {
+        200 => rate_from(&response.body),
+        status => Err(Error::Other(format!("rate service answered {status}"))),
+    });
+    let mut last = LAST.lock().unwrap();
+    match fetched {
+        Ok(rate) => {
+            *last = Some(rate);
+            Ok(rate)
+        }
+        Err(Error::Other(why)) => (*last).ok_or_else(|| Error::Other(format!("Could not get the USD to INR rate ({why}). Set usd_to_inr in {CONFIG_FILE} to use your own."))),
+        Err(other) => Err(other),
+    }
+}
+
+/// The INR rate from {"rates":{"INR":92.31}}.
+fn rate_from(body: &str) -> Result<f64, Error> {
+    let value: Value = serde_json::from_str(body)?;
+    match value["rates"]["INR"].as_f64() {
+        Some(rate) if rate > 0.0 && rate.is_finite() => Ok(rate),
+        _ => Err(Error::Other("rate service gave no INR rate".into())),
+    }
+}
+
 // ---------------------------------------------------------------- reading the answer
 
 type Day = String;
@@ -319,17 +358,21 @@ fn totals(rows: &[(Day, f64)], today: &str) -> (f64, f64) {
     })
 }
 
-fn money(amount: f64) -> String {
-    let cents = (amount * 100.0).round() as i64;
-    let whole = (cents / 100).to_string();
+/// Rupees in Indian digit grouping: ₹12,34,567.89.
+fn rupees(amount: f64) -> String {
+    let paise = (amount * 100.0).round() as i64;
+    let whole = (paise / 100).to_string();
+    let digits: Vec<char> = whole.chars().collect();
     let mut grouped = String::new();
-    for (i, digit) in whole.chars().enumerate() {
-        if i > 0 && (whole.len() - i) % 3 == 0 {
+    for (i, digit) in digits.iter().enumerate() {
+        let left = digits.len() - i;
+        // A comma before the last three digits, then before every two digits.
+        if i > 0 && (left == 3 || (left > 3 && (left - 3) % 2 == 0)) {
             grouped.push(',');
         }
-        grouped.push(digit);
+        grouped.push(*digit);
     }
-    format!("US${grouped}.{:02}", cents % 100)
+    format!("\u{20B9}{grouped}.{:02}", paise % 100)
 }
 
 pub fn fetch() -> Result<Earnings, Error> {
@@ -351,7 +394,12 @@ pub fn fetch() -> Result<Earnings, Error> {
         percent_encode(&end)
     );
     let (day, month) = totals(&rows(&download(&path, &config.api_key)?)?, &today);
-    Ok(Earnings { today: money(day), this_month: money(month) })
+    // Unity's figures are taken as US dollars; the widget shows rupees.
+    let rate = match config.usd_to_inr {
+        Some(rate) => rate,
+        None => live_rate()?,
+    };
+    Ok(Earnings { today: rupees(day * rate), this_month: rupees(month * rate) })
 }
 
 #[cfg(test)]
@@ -404,11 +452,23 @@ mod tests {
     }
 
     #[test]
-    fn formats_money() {
-        assert_eq!(money(1.04), "US$1.04");
-        assert_eq!(money(13.385), "US$13.39");
-        assert_eq!(money(0.0), "US$0.00");
-        assert_eq!(money(1234567.891), "US$1,234,567.89");
+    fn formats_rupees_with_indian_grouping() {
+        assert_eq!(rupees(0.0), "\u{20B9}0.00");
+        assert_eq!(rupees(1.04), "\u{20B9}1.04");
+        assert_eq!(rupees(999.0), "\u{20B9}999.00");
+        assert_eq!(rupees(1000.0), "\u{20B9}1,000.00");
+        assert_eq!(rupees(12345.67), "\u{20B9}12,345.67");
+        assert_eq!(rupees(123456.0), "\u{20B9}1,23,456.00");
+        assert_eq!(rupees(1234567.891), "\u{20B9}12,34,567.89");
+        assert_eq!(rupees(12345678.0), "\u{20B9}1,23,45,678.00");
+    }
+
+    #[test]
+    fn reads_the_rate() {
+        assert_eq!(rate_from(r#"{"amount":1.0,"base":"USD","rates":{"INR":92.31}}"#).ok(), Some(92.31));
+        assert!(rate_from(r#"{"rates":{}}"#).is_err());
+        assert!(rate_from(r#"{"rates":{"INR":0}}"#).is_err());
+        assert!(rate_from("not json").is_err());
     }
 
     #[test]
@@ -429,6 +489,14 @@ mod live {
     use super::*;
 
     /// Needs internet. Sends made-up credentials, so nothing about any real account is involved.
+    #[test]
+    #[ignore]
+    fn the_live_rate_is_sensible() {
+        let Ok(rate) = live_rate() else { panic!("no rate") };
+        println!("1 USD = {rate} INR");
+        assert!((30.0..300.0).contains(&rate));
+    }
+
     #[test]
     #[ignore]
     fn unity_answers_a_bad_key_with_a_clear_error() {
