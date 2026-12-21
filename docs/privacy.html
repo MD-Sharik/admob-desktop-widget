@@ -37,12 +37,10 @@
   <p>Revenue figures are kept in memory only and are gone when the program closes.</p>
 
   <h2>Where data goes</h2>
-  <p>The program connects over HTTPS to Unity (<code>monetization.api.unity.com</code>) and, if Unity
-     redirects it to a download address for the data file, to that address. To show rupees it also asks
-     <code>api.frankfurter.dev</code> for the current dollar-to-rupee rate; that request carries no
-     account details, and it is skipped if you set a fixed <code>usd_to_inr</code> rate in the settings
-     file. It has no analytics or tracking. This website is hosted on GitHub Pages, and GitHub may log visits as described in
-     its own privacy statement.</p>
+  <p>The program connects only to Unity (<code>monetization.api.unity.com</code>) over HTTPS, and, if
+     Unity redirects it to a download address for the data file, to that address. It has no analytics
+     or tracking. This website is hosted on GitHub Pages, and GitHub may log visits as described in
+     its own privacy statement.</p>its own privacy statement.</p>
 
   <h2>Removing your data</h2>
   <p>Delete <code>unity_config.json</code> to remove your key from the computer. To make the key
